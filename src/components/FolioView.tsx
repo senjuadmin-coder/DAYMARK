@@ -1,4 +1,8 @@
+<<<<<<< Updated upstream
 import React, { useEffect, useRef, useState } from 'react';
+=======
+import React, { useState } from 'react';
+>>>>>>> Stashed changes
 import { Plus, ArrowLeft, Check, Trash2 } from 'lucide-react';
 import { FolioProject, TaskCategory, TaskItem, TimerState } from '../types';
 import { TaskRow } from './TaskRow';
@@ -7,6 +11,7 @@ interface FolioViewProps {
   folios: FolioProject[];
   tasks: TaskItem[];
   todayIso: string;
+<<<<<<< Updated upstream
   onAddFolio: (
     folio: Omit<FolioProject, 'id' | 'indexLabel' | 'updatedAt'>
   ) => Promise<void> | void;
@@ -16,6 +21,13 @@ interface FolioViewProps {
     task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>
   ) => Promise<void> | void;
   onToggleComplete: (taskId: string) => Promise<void> | void;
+=======
+  onAddFolio: (folio: Omit<FolioProject, 'id' | 'indexLabel' | 'updatedAt'>) => void;
+  onUpdateFolio: (id: string, patch: Partial<FolioProject>) => void;
+  onDeleteFolio?: (id: string) => void;
+  onAddTask: (task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>) => void;
+  onToggleComplete: (taskId: string) => void;
+>>>>>>> Stashed changes
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
   timer: TimerState;
@@ -241,21 +253,46 @@ export const FolioView: React.FC<FolioViewProps> = ({
               <span>{activeFolio.status}</span>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-[#FAF8F5] border border-[#E5E1D8] rounded-sm">
-              {(['Active', 'In Review', 'Archived'] as const).map((status) => (
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 p-1 bg-[#FAF8F5] border border-[#E5E1D8] rounded-sm">
+                {(['Active', 'In Review', 'Archived'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => onUpdateFolio(activeFolio.id, { status })}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-sm transition-colors cursor-pointer ${
+                      activeFolio.status === status
+                        ? 'bg-[#181715] text-[#FAF8F5]'
+                        : 'text-[#5E5A54] hover:text-[#181715]'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+              {onDeleteFolio && (
                 <button
-                  key={status}
                   type="button"
+<<<<<<< Updated upstream
                   onClick={() => void onUpdateFolio(activeFolio.id, { status })}
                   className={`px-2.5 py-1 text-[11px] font-semibold rounded-sm transition-colors cursor-pointer ${
                     activeFolio.status === status
                       ? 'bg-[#181715] text-[#FAF8F5]'
                       : 'text-[#5E5A54] hover:text-[#181715]'
                   }`}
+=======
+                  onClick={() => {
+                    onDeleteFolio(activeFolio.id);
+                    setActiveFolioId(null);
+                  }}
+                  aria-label="Delete folio"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-[#BA1A1A] hover:bg-[#FFDAD6]/40 rounded-sm transition-colors cursor-pointer"
+>>>>>>> Stashed changes
                 >
-                  {status}
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Delete</span>
                 </button>
-              ))}
+              )}
             </div>
           </div>
 

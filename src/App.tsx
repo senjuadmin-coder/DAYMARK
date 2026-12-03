@@ -1,6 +1,10 @@
+<<<<<<< Updated upstream
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
+=======
+import { useEffect, useMemo, useRef, useState } from 'react';
+>>>>>>> Stashed changes
 import {
   AgendaAnchor,
   AppScreen,
@@ -10,6 +14,7 @@ import {
   TimerState,
 } from './types';
 import { toISODate } from './utils/dateUtils';
+<<<<<<< Updated upstream
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   createAnchorRecord,
@@ -27,6 +32,10 @@ import {
   WorkspacePayload,
 } from './lib/daymarkApi';
 import { AuthGate } from './components/AuthGate';
+=======
+import { api } from './lib/api';
+import { createBrowserSupabaseFromConfig } from './lib/supabase';
+>>>>>>> Stashed changes
 import { TopBar } from './components/TopBar';
 import { ReferenceRail } from './components/ReferenceRail';
 import { TodayStudio } from './components/TodayStudio';
@@ -38,6 +47,8 @@ import { QuickCaptureModal } from './components/QuickCaptureModal';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 
 const PREFS_STORAGE_KEY = 'daymark_ui_prefs_v1';
+
+type SyncMode = 'connecting' | 'supabase' | 'local';
 
 const TIMER_DURATIONS: Record<'focus' | 'deep' | 'break', number> = {
   focus: 25 * 60,
@@ -69,7 +80,14 @@ const EMPTY_WORKSPACE: WorkspacePayload = {
 
 export default function App() {
   const todayIso = useMemo(() => toISODate(new Date()), []);
+<<<<<<< Updated upstream
   const initialPrefs = useMemo(() => loadUiPreferences(), []);
+=======
+  const [state, setState] = useState<PersistedState>(() => loadInitialState(todayIso));
+  const [syncMode, setSyncMode] = useState<SyncMode>('connecting');
+  const [activeKeySource, setActiveKeySource] = useState<string>('none');
+  const [syncError, setSyncError] = useState<string | null>(null);
+>>>>>>> Stashed changes
 
   // Auth Session State
   const [session, setSession] = useState<Session | null>(null);
@@ -115,7 +133,71 @@ export default function App() {
     boundTaskId: null,
   }));
 
+<<<<<<< Updated upstream
   // Persist non-sensitive UI preferences in localStorage
+=======
+  // Debounce refs for high-frequency text edits (tasks, folios, daily entries)
+  const taskPatchQueueRef = useRef<Record<string, Partial<TaskItem>>>({});
+  const taskPatchTimersRef = useRef<Record<string, number>>({});
+  const folioPatchQueueRef = useRef<Record<string, Partial<FolioProject>>>({});
+  const folioPatchTimersRef = useRef<Record<string, number>>({});
+  const entryPatchQueueRef = useRef<Record<string, Partial<DailyEntry>>>({});
+  const entryPatchTimersRef = useRef<Record<string, number>>({});
+  const syncModeRef = useRef<SyncMode>(syncMode);
+  syncModeRef.current = syncMode;
+
+  // Hydrate workspace from Express backend / Supabase on mount
+  useEffect(() => {
+    let cancelled = false;
+
+    async function hydrateFromBackend() {
+      try {
+        const [health, config] = await Promise.all([
+          api.getHealth(),
+          api.getConfig().catch(() => null),
+        ]);
+
+        if (cancelled) return;
+
+        if (config?.configured) {
+          createBrowserSupabaseFromConfig(config);
+        }
+
+        if (health.supabase.configured && health.supabase.connected) {
+          setActiveKeySource(health.supabase.activeKeySource);
+          const workspace = await api.getWorkspace(todayIso);
+          if (cancelled) return;
+          setState(workspace);
+          setSyncMode('supabase');
+          setSyncError(null);
+          setTimer((prev) => ({
+            ...prev,
+            boundTaskId:
+              prev.boundTaskId && workspace.tasks.some((t) => t.id === prev.boundTaskId)
+                ? prev.boundTaskId
+                : workspace.tasks.find((t) => !t.completed)?.id ?? null,
+          }));
+        } else {
+          setSyncMode('local');
+          if (health.supabase.configured && health.supabase.error) {
+            setSyncError(`Supabase error: ${health.supabase.error}`);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setSyncMode('local');
+        }
+      }
+    }
+
+    hydrateFromBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, [todayIso]);
+
+  // Persist local mirror in localStorage
+>>>>>>> Stashed changes
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -214,6 +296,27 @@ export default function App() {
       setTimer((prev) => {
         if (!prev.isRunning) return prev;
         if (prev.secondsRemaining <= 1) {
+<<<<<<< Updated upstream
+=======
+          if (prev.mode !== 'break' && prev.boundTaskId) {
+            const boundId = prev.boundTaskId;
+            setState((s) => {
+              const target = s.tasks.find((t) => t.id === boundId);
+              const nextSessions = (target?.focusSessions ?? 0) + 1;
+              if (syncModeRef.current === 'supabase' && target) {
+                api
+                  .updateTask(boundId, { focusSessions: nextSessions })
+                  .catch((err) => setSyncError(err.message));
+              }
+              return {
+                ...s,
+                tasks: s.tasks.map((t) =>
+                  t.id === boundId ? { ...t, focusSessions: nextSessions } : t
+                ),
+              };
+            });
+          }
+>>>>>>> Stashed changes
           return {
             ...prev,
             secondsRemaining: 0,
@@ -229,6 +332,7 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [timer.isRunning]);
 
+<<<<<<< Updated upstream
   // Handle focus timer completion cleanly outside state updater
   const handlingCompletionRef = useRef(false);
   useEffect(() => {
@@ -320,6 +424,45 @@ export default function App() {
     const nextCompletedAt = nextCompleted ? new Date().toISOString() : undefined;
 
     setWorkspace((prev) => ({
+=======
+  // Task Handlers (CRUD)
+  const handleAddTask = (
+    draft: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>
+  ) => {
+    const newTask: TaskItem = {
+      ...draft,
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      subtasks: [],
+      focusSessions: 0,
+      createdAt: todayIso,
+    };
+    setState((prev) => ({
+      ...prev,
+      tasks: [newTask, ...prev.tasks],
+    }));
+
+    if (syncMode === 'supabase') {
+      api
+        .createTask(newTask)
+        .then(({ task }) => {
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === newTask.id ? task : t)),
+          }));
+          setSyncError(null);
+        })
+        .catch((err) => setSyncError(err.message));
+    }
+  };
+
+  const handleToggleComplete = (taskId: string) => {
+    const existing = state.tasks.find((t) => t.id === taskId);
+    if (!existing) return;
+    const nextCompleted = !existing.completed;
+    const nextCompletedAt = nextCompleted ? new Date().toISOString() : undefined;
+
+    setState((prev) => ({
+>>>>>>> Stashed changes
       ...prev,
       tasks: prev.tasks.map((t) =>
         t.id === taskId
@@ -328,6 +471,7 @@ export default function App() {
       ),
     }));
 
+<<<<<<< Updated upstream
     setPendingOps((n) => n + 1);
     try {
       const updated = await updateTaskRecord(userId, taskId, {
@@ -349,6 +493,16 @@ export default function App() {
       );
     } finally {
       setPendingOps((n) => Math.max(0, n - 1));
+=======
+    if (syncMode === 'supabase') {
+      api
+        .updateTask(taskId, {
+          completed: nextCompleted,
+          completedAt: nextCompletedAt,
+        })
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+>>>>>>> Stashed changes
     }
   };
 
@@ -362,6 +516,7 @@ export default function App() {
       tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
     }));
 
+<<<<<<< Updated upstream
     setPendingOps((n) => n + 1);
     try {
       const updated = await updateTaskRecord(userId, taskId, patch);
@@ -438,12 +593,90 @@ export default function App() {
 
     const nextCompleted = !target.completed;
     setWorkspace((prev) => ({
+=======
+    if (syncMode !== 'supabase') return;
+
+    taskPatchQueueRef.current[taskId] = {
+      ...taskPatchQueueRef.current[taskId],
+      ...patch,
+    };
+    if (taskPatchTimersRef.current[taskId]) {
+      window.clearTimeout(taskPatchTimersRef.current[taskId]);
+    }
+    taskPatchTimersRef.current[taskId] = window.setTimeout(() => {
+      const queued = taskPatchQueueRef.current[taskId];
+      delete taskPatchQueueRef.current[taskId];
+      delete taskPatchTimersRef.current[taskId];
+      if (!queued) return;
+      api
+        .updateTask(taskId, queued)
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+    }, 350);
+  };
+
+  const handleDeleteTask = (taskId: string) => {
+    if (taskPatchTimersRef.current[taskId]) {
+      window.clearTimeout(taskPatchTimersRef.current[taskId]);
+      delete taskPatchTimersRef.current[taskId];
+      delete taskPatchQueueRef.current[taskId];
+    }
+
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => t.id !== taskId),
+    }));
+    setTimer((prev) =>
+      prev.boundTaskId === taskId ? { ...prev, boundTaskId: null } : prev
+    );
+
+    if (syncMode === 'supabase') {
+      api
+        .deleteTask(taskId)
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+    }
+  };
+
+  // Anchor Handlers (CRUD)
+  const handleAddAnchor = (draft: Omit<AgendaAnchor, 'id'>) => {
+    const newAnchor: AgendaAnchor = {
+      ...draft,
+      id: `anc-${Date.now()}`,
+    };
+    setState((prev) => ({
+      ...prev,
+      anchors: [...prev.anchors, newAnchor],
+    }));
+
+    if (syncMode === 'supabase') {
+      api
+        .createAnchor(newAnchor)
+        .then(({ anchor }) => {
+          setState((prev) => ({
+            ...prev,
+            anchors: prev.anchors.map((a) => (a.id === newAnchor.id ? anchor : a)),
+          }));
+          setSyncError(null);
+        })
+        .catch((err) => setSyncError(err.message));
+    }
+  };
+
+  const handleToggleAnchor = (id: string) => {
+    const existing = state.anchors.find((a) => a.id === id);
+    if (!existing) return;
+    const nextCompleted = !existing.completed;
+
+    setState((prev) => ({
+>>>>>>> Stashed changes
       ...prev,
       anchors: prev.anchors.map((a) =>
         a.id === id ? { ...a, completed: nextCompleted } : a
       ),
     }));
 
+<<<<<<< Updated upstream
     setPendingOps((n) => n + 1);
     try {
       const updated = await updateAnchorRecord(userId, id, {
@@ -464,6 +697,13 @@ export default function App() {
       );
     } finally {
       setPendingOps((n) => Math.max(0, n - 1));
+=======
+    if (syncMode === 'supabase') {
+      api
+        .updateAnchor(id, { completed: nextCompleted })
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+>>>>>>> Stashed changes
     }
   };
 
@@ -475,6 +715,7 @@ export default function App() {
       anchors: prev.anchors.filter((a) => a.id !== id),
     }));
 
+<<<<<<< Updated upstream
     setPendingOps((n) => n + 1);
     try {
       await deleteAnchorRecord(userId, id);
@@ -495,6 +736,18 @@ export default function App() {
 
   // Daily Entry Handlers
   const currentDailyEntry: DailyEntry = workspace.dailyEntries[selectedDate] || {
+=======
+    if (syncMode === 'supabase') {
+      api
+        .deleteAnchor(id)
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+    }
+  };
+
+  // Daily Entry Handlers (CRUD)
+  const currentDailyEntry: DailyEntry = state.dailyEntries[selectedDate] || {
+>>>>>>> Stashed changes
     date: selectedDate,
     intention: '',
     reflection: '',
@@ -528,6 +781,7 @@ export default function App() {
           ...prev.dailyEntries,
           [date]: saved,
         },
+<<<<<<< Updated upstream
       }));
     } catch (err) {
       pushToast(
@@ -566,6 +820,59 @@ export default function App() {
       throw err;
     } finally {
       setPendingOps((n) => Math.max(0, n - 1));
+=======
+      };
+    });
+
+    if (syncMode !== 'supabase') return;
+
+    entryPatchQueueRef.current[date] = {
+      ...entryPatchQueueRef.current[date],
+      ...patch,
+    };
+    if (entryPatchTimersRef.current[date]) {
+      window.clearTimeout(entryPatchTimersRef.current[date]);
+    }
+    entryPatchTimersRef.current[date] = window.setTimeout(() => {
+      const queued = entryPatchQueueRef.current[date];
+      delete entryPatchQueueRef.current[date];
+      delete entryPatchTimersRef.current[date];
+      if (!queued) return;
+      api
+        .upsertDailyEntry(date, queued)
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+    }, 400);
+  };
+
+  // Folio Handlers (CRUD)
+  const handleAddFolio = (
+    draft: Omit<FolioProject, 'id' | 'indexLabel' | 'updatedAt'>
+  ) => {
+    const nextNum = String(state.folios.length + 1).padStart(2, '0');
+    const newFolio: FolioProject = {
+      ...draft,
+      id: `folio-${Date.now()}`,
+      indexLabel: `Folio ${nextNum}`,
+      updatedAt: todayIso,
+    };
+    setState((prev) => ({
+      ...prev,
+      folios: [...prev.folios, newFolio],
+    }));
+
+    if (syncMode === 'supabase') {
+      api
+        .createFolio(newFolio)
+        .then(({ folio }) => {
+          setState((prev) => ({
+            ...prev,
+            folios: prev.folios.map((f) => (f.id === newFolio.id ? folio : f)),
+          }));
+          setSyncError(null);
+        })
+        .catch((err) => setSyncError(err.message));
+>>>>>>> Stashed changes
     }
   };
 
@@ -581,6 +888,7 @@ export default function App() {
       ),
     }));
 
+<<<<<<< Updated upstream
     setPendingOps((n) => n + 1);
     try {
       const updated = await updateFolioRecord(userId, id, patch);
@@ -656,6 +964,49 @@ export default function App() {
     }
     setWorkspace(EMPTY_WORKSPACE);
     setSelectedTaskId(null);
+=======
+    if (syncMode !== 'supabase') return;
+
+    folioPatchQueueRef.current[id] = {
+      ...folioPatchQueueRef.current[id],
+      ...patch,
+      updatedAt: todayIso,
+    };
+    if (folioPatchTimersRef.current[id]) {
+      window.clearTimeout(folioPatchTimersRef.current[id]);
+    }
+    folioPatchTimersRef.current[id] = window.setTimeout(() => {
+      const queued = folioPatchQueueRef.current[id];
+      delete folioPatchQueueRef.current[id];
+      delete folioPatchTimersRef.current[id];
+      if (!queued) return;
+      api
+        .updateFolio(id, queued)
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+    }, 350);
+  };
+
+  const handleDeleteFolio = (id: string) => {
+    if (folioPatchTimersRef.current[id]) {
+      window.clearTimeout(folioPatchTimersRef.current[id]);
+      delete folioPatchTimersRef.current[id];
+      delete folioPatchQueueRef.current[id];
+    }
+
+    setState((prev) => ({
+      ...prev,
+      folios: prev.folios.filter((f) => f.id !== id),
+      tasks: prev.tasks.map((t) => (t.folioId === id ? { ...t, folioId: undefined } : t)),
+    }));
+
+    if (syncMode === 'supabase') {
+      api
+        .deleteFolio(id)
+        .then(() => setSyncError(null))
+        .catch((err) => setSyncError(err.message));
+    }
+>>>>>>> Stashed changes
   };
 
   // Timer Handlers
@@ -757,6 +1108,19 @@ export default function App() {
         isSyncing={pendingOps > 0}
         onSignOut={handleSignOut}
       />
+
+      {syncError && (
+        <div className="bg-[#FFF4EF] border-b border-[#E5C2B4] px-5 sm:px-10 py-2 text-[12px] text-[#9F3C16] flex items-center justify-between gap-4">
+          <span>{syncError}</span>
+          <button
+            type="button"
+            onClick={() => setSyncError(null)}
+            className="font-semibold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Main Content Canvas */}
       <main className="flex-1 w-full max-w-[1360px] mx-auto px-5 sm:px-10 py-8 sm:py-10">
@@ -872,6 +1236,7 @@ export default function App() {
               />
             )}
 
+<<<<<<< Updated upstream
             {activeScreen === 'archive' && (
               <ArchiveView
                 tasks={workspace.tasks}
@@ -882,15 +1247,86 @@ export default function App() {
               />
             )}
           </>
+=======
+        {activeScreen === 'week' && (
+          <WeekSpread
+            anchorDate={weekAnchorDate}
+            todayIso={todayIso}
+            tasks={state.tasks}
+            anchors={state.anchors}
+            folios={state.folios}
+            dailyEntries={state.dailyEntries}
+            onShiftWeek={setWeekAnchorDate}
+            onOpenDay={handleOpenDay}
+            onToggleComplete={handleToggleComplete}
+            onSelectTask={setSelectedTaskId}
+            onAddTask={handleAddTask}
+          />
+        )}
+
+        {activeScreen === 'folio' && (
+          <FolioView
+            folios={state.folios}
+            tasks={state.tasks}
+            todayIso={todayIso}
+            onAddFolio={handleAddFolio}
+            onUpdateFolio={handleUpdateFolio}
+            onDeleteFolio={handleDeleteFolio}
+            onAddTask={handleAddTask}
+            onToggleComplete={handleToggleComplete}
+            selectedTaskId={selectedTaskId}
+            onSelectTask={setSelectedTaskId}
+            timer={timer}
+            onBindFocusTask={handleBindFocusTask}
+          />
+        )}
+
+        {activeScreen === 'archive' && (
+          <ArchiveView
+            tasks={state.tasks}
+            folios={state.folios}
+            dailyEntries={state.dailyEntries}
+            onRestoreTask={handleToggleComplete}
+            onOpenDay={handleOpenDay}
+          />
+>>>>>>> Stashed changes
         )}
       </main>
 
       {/* Quiet Editorial Footer */}
       <footer className="border-t border-[#E5E1D8] bg-[#FAF8F5]">
         <div className="max-w-[1360px] mx-auto px-5 sm:px-10 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-[12px] text-[#9C968B]">
-          <span className="font-serif italic text-[#5E5A54]">
-            Daymark — Quiet studio ledger &amp; daily broadsheet
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="font-serif italic text-[#5E5A54]">
+              Daymark — Quiet studio ledger &amp; daily broadsheet
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className="inline-flex items-center gap-1.5 text-[11px]"
+              title={
+                syncMode === 'supabase'
+                  ? `Connected via ${activeKeySource} key`
+                  : 'Using local browser storage fallback'
+              }
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  syncMode === 'supabase'
+                    ? 'bg-[#6B7F6E]'
+                    : syncMode === 'connecting'
+                    ? 'bg-[#9C968B]'
+                    : 'bg-[#C85A32]'
+                }`}
+              />
+              <span>
+                {syncMode === 'supabase'
+                  ? 'Supabase Connected'
+                  : syncMode === 'connecting'
+                  ? 'Connecting…'
+                  : 'Local Ledger'}
+              </span>
+            </span>
+          </div>
           <div className="flex items-center gap-4">
             <button
               type="button"
