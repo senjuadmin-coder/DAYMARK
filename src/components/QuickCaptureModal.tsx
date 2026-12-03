@@ -7,8 +7,10 @@ interface QuickCaptureModalProps {
   defaultDate: string;
   folios: FolioProject[];
   onClose: () => void;
-  onAddTask: (task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>) => void;
-  onAddAnchor: (anchor: Omit<AgendaAnchor, 'id'>) => void;
+  onAddTask: (
+    task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>
+  ) => Promise<void> | void;
+  onAddAnchor: (anchor: Omit<AgendaAnchor, 'id'>) => Promise<void> | void;
 }
 
 const CATEGORIES: TaskCategory[] = [
@@ -37,55 +39,73 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
   const [notes, setNotes] = useState('');
   const [anchorTime, setAnchorTime] = useState('14:00');
   const [anchorLocation, setAnchorLocation] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setDate(defaultDate);
+      setFormError(null);
     }
   }, [isOpen, defaultDate]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape' && isOpen && !isSubmitting) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, isSubmitting, onClose]);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-
-    if (entryType === 'task') {
-      onAddTask({
-        title: title.trim(),
-        completed: false,
-        date,
-        priority,
-        category,
-        folioId: folioId || undefined,
-        estimatedMinutes,
-        notes: notes.trim(),
-      });
-    } else {
-      onAddAnchor({
-        date,
-        time: anchorTime,
-        title: title.trim(),
-        location: anchorLocation.trim() || undefined,
-        completed: false,
-      });
+    if (!title.trim()) {
+      setFormError(
+        entryType === 'task'
+          ? 'Please enter a commitment description.'
+          : 'Please enter an agenda anchor title.'
+      );
+      return;
     }
 
-    setTitle('');
-    setNotes('');
-    setAnchorLocation('');
-    setPriority('standard');
-    onClose();
+    setFormError(null);
+    setIsSubmitting(true);
+    try {
+      if (entryType === 'task') {
+        await onAddTask({
+          title: title.trim(),
+          completed: false,
+          date,
+          priority,
+          category,
+          folioId: folioId || undefined,
+          estimatedMinutes,
+          notes: notes.trim(),
+        });
+      } else {
+        await onAddAnchor({
+          date,
+          time: anchorTime,
+          title: title.trim(),
+          location: anchorLocation.trim() || undefined,
+          completed: false,
+        });
+      }
+
+      setTitle('');
+      setNotes('');
+      setAnchorLocation('');
+      setPriority('standard');
+      onClose();
+    } catch {
+      // Error surfaced via toast notification in App
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -158,9 +178,11 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
               id="quick-capture-title"
               type="text"
               autoFocus
-              required
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (formError) setFormError(null);
+              }}
               placeholder={
                 entryType === 'task'
                   ? 'e.g. Proof final galley pages for Autumn Broadsheet'
@@ -168,6 +190,9 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
               }
               className="w-full px-3.5 py-2.5 text-[15px] bg-[#FFFFFF] border border-[#E5E1D8] focus:border-[1.5px] focus:border-[#C85A32] rounded-sm text-[#181715] placeholder:text-[#9C968B]"
             />
+            {formError && (
+              <p className="mt-1.5 text-[12px] text-[#BA1A1A]">{formError}</p>
+            )}
           </div>
 
           {entryType === 'task' ? (
@@ -330,9 +355,10 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] rounded-sm text-[13px] font-semibold transition-colors cursor-pointer"
+                disabled={isSubmitting}
+                className="px-5 py-2 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] disabled:opacity-60 rounded-sm text-[13px] font-semibold transition-colors cursor-pointer"
               >
-                Record Entry
+                {isSubmitting ? 'Recording…' : 'Record Entry'}
               </button>
             </div>
           </div>

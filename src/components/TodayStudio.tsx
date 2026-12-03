@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus, Flag, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Plus, Flag, RefreshCw, Sparkles } from 'lucide-react';
 import {
   DailyEntry,
   FolioProject,
@@ -25,13 +25,18 @@ interface TodayStudioProps {
   tasks: TaskItem[];
   folios: FolioProject[];
   dailyEntry: DailyEntry;
-  onUpdateDailyEntry: (date: string, patch: Partial<DailyEntry>) => void;
-  onAddTask: (task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>) => void;
-  onToggleComplete: (taskId: string) => void;
+  onUpdateDailyEntry: (date: string, patch: Partial<DailyEntry>) => Promise<void> | void;
+  onAddTask: (
+    task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>
+  ) => Promise<void> | void;
+  onToggleComplete: (taskId: string) => Promise<void> | void;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
   timer: TimerState;
   onBindFocusTask: (taskId: string) => void;
+  canSeedSample?: boolean;
+  isSeedingSample?: boolean;
+  onSeedSample?: () => Promise<void> | void;
 }
 
 type TaskFilter = 'all' | 'active' | 'primary' | 'completed';
@@ -58,6 +63,9 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
   onSelectTask,
   timer,
   onBindFocusTask,
+  canSeedSample = false,
+  isSeedingSample = false,
+  onSeedSample,
 }) => {
   const [filter, setFilter] = useState<TaskFilter>('all');
   const [newTitle, setNewTitle] = useState('');
@@ -65,7 +73,29 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
   const [newPriority, setNewPriority] = useState<TaskPriority>('standard');
   const [newMinutes, setNewMinutes] = useState<number>(30);
   const [newFolioId, setNewFolioId] = useState<string>('');
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [isAddingTask, setIsAddingTask] = useState(false);
+
   const [isEditingIntention, setIsEditingIntention] = useState(false);
+  const [intentionDraft, setIntentionDraft] = useState(dailyEntry.intention);
+  const [reflectionDraft, setReflectionDraft] = useState(dailyEntry.reflection);
+  const debounceIntentionRef = useRef<number | null>(null);
+  const debounceReflectionRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setIntentionDraft(dailyEntry.intention);
+  }, [selectedDate, dailyEntry.intention]);
+
+  useEffect(() => {
+    setReflectionDraft(dailyEntry.reflection);
+  }, [selectedDate, dailyEntry.reflection]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceIntentionRef.current) window.clearTimeout(debounceIntentionRef.current);
+      if (debounceReflectionRef.current) window.clearTimeout(debounceReflectionRef.current);
+    };
+  }, []);
 
   const folioMap = new Map(folios.map((f) => [f.id, f]));
 
@@ -90,21 +120,69 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
     .filter((t) => !t.completed)
     .reduce((sum, t) => sum + (t.estimatedMinutes || 0), 0);
 
-  const handleQuickAdd = (e: React.FormEvent) => {
+  const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
-    onAddTask({
-      title: newTitle.trim(),
-      completed: false,
-      date: selectedDate,
-      priority: newPriority,
-      category: newCategory,
-      folioId: newFolioId || undefined,
-      estimatedMinutes: newMinutes,
-      notes: '',
-    });
-    setNewTitle('');
-    setNewPriority('standard');
+    if (!newTitle.trim()) {
+      setTaskError('Please enter a commitment description before adding.');
+      return;
+    }
+    setTaskError(null);
+    setIsAddingTask(true);
+    try {
+      await onAddTask({
+        title: newTitle.trim(),
+        completed: false,
+        date: selectedDate,
+        priority: newPriority,
+        category: newCategory,
+        folioId: newFolioId || undefined,
+        estimatedMinutes: newMinutes,
+        notes: '',
+      });
+      setNewTitle('');
+      setNewPriority('standard');
+    } catch {
+      // Error surfaced via toast notification in App
+    } finally {
+      setIsAddingTask(false);
+    }
+  };
+
+  const handleIntentionChange = (value: string) => {
+    setIntentionDraft(value);
+    if (debounceIntentionRef.current) window.clearTimeout(debounceIntentionRef.current);
+    debounceIntentionRef.current = window.setTimeout(() => {
+      void onUpdateDailyEntry(selectedDate, { intention: value });
+    }, 650);
+  };
+
+  const flushIntention = () => {
+    if (debounceIntentionRef.current) {
+      window.clearTimeout(debounceIntentionRef.current);
+      debounceIntentionRef.current = null;
+    }
+    if (intentionDraft !== dailyEntry.intention) {
+      void onUpdateDailyEntry(selectedDate, { intention: intentionDraft });
+    }
+    setIsEditingIntention(false);
+  };
+
+  const handleReflectionChange = (value: string) => {
+    setReflectionDraft(value);
+    if (debounceReflectionRef.current) window.clearTimeout(debounceReflectionRef.current);
+    debounceReflectionRef.current = window.setTimeout(() => {
+      void onUpdateDailyEntry(selectedDate, { reflection: value });
+    }, 650);
+  };
+
+  const flushReflection = () => {
+    if (debounceReflectionRef.current) {
+      window.clearTimeout(debounceReflectionRef.current);
+      debounceReflectionRef.current = null;
+    }
+    if (reflectionDraft !== dailyEntry.reflection) {
+      void onUpdateDailyEntry(selectedDate, { reflection: reflectionDraft });
+    }
   };
 
   const currentPrompt =
@@ -158,11 +236,9 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
               <textarea
                 rows={2}
                 autoFocus
-                value={dailyEntry.intention}
-                onChange={(e) =>
-                  onUpdateDailyEntry(selectedDate, { intention: e.target.value })
-                }
-                onBlur={() => setIsEditingIntention(false)}
+                value={intentionDraft}
+                onChange={(e) => handleIntentionChange(e.target.value)}
+                onBlur={flushIntention}
                 placeholder="Set a quiet focal intention for the day..."
                 aria-label="Daily focal intention"
                 className="w-full font-serif italic text-[19px] leading-[28px] text-[#181715] bg-[#FFFFFF] border-[1.5px] border-[#C85A32] rounded-sm px-3 py-2 resize-none"
@@ -172,7 +248,7 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    setIsEditingIntention(false);
+                    flushIntention();
                   }}
                   className="px-3 py-1 bg-[#181715] text-[#FAF8F5] text-[12px] font-semibold rounded-sm cursor-pointer"
                 >
@@ -188,8 +264,8 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
               title="Click to edit daily focal intention"
             >
               <p className="font-serif italic text-[19px] sm:text-[21px] leading-[29px] text-[#5E5A54] group-hover:text-[#181715] transition-colors">
-                {dailyEntry.intention
-                  ? `“${dailyEntry.intention}”`
+                {intentionDraft
+                  ? `“${intentionDraft}”`
                   : 'Click to inscribe today’s focal intention...'}
               </p>
               <span className="mt-1 inline-block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#9C968B] group-hover:text-[#C85A32] transition-colors">
@@ -254,7 +330,10 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
             <input
               type="text"
               value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
+              onChange={(e) => {
+                setNewTitle(e.target.value);
+                if (taskError) setTaskError(null);
+              }}
               placeholder="Record a new commitment for this ledger..."
               aria-label="New task title"
               className="flex-1 min-w-0 px-3.5 py-2 text-[15px] bg-[#FAF8F5] border border-[#E5E1D8] focus:border-[1.5px] focus:border-[#C85A32] rounded-sm text-[#181715] placeholder:text-[#9C968B] transition-colors"
@@ -320,13 +399,17 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
 
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] rounded-sm text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isAddingTask}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] disabled:opacity-60 rounded-sm text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Add</span>
+                <span>{isAddingTask ? 'Adding…' : 'Add'}</span>
               </button>
             </div>
           </div>
+          {taskError && (
+            <p className="mt-2 text-[12px] text-[#BA1A1A]">{taskError}</p>
+          )}
         </form>
 
         {/* Ledger Rows */}
@@ -338,7 +421,7 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
                   ? 'The ledger for this day is uninscribed.'
                   : `No ${filter} entries on this date.`}
               </p>
-              {filter !== 'all' && (
+              {filter !== 'all' ? (
                 <button
                   type="button"
                   onClick={() => setFilter('all')}
@@ -346,6 +429,23 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
                 >
                   Show All Entries
                 </button>
+              ) : (
+                canSeedSample &&
+                onSeedSample && (
+                  <button
+                    type="button"
+                    disabled={isSeedingSample}
+                    onClick={() => void onSeedSample()}
+                    className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-[#F8F6F0] border border-[#E5E1D8] hover:bg-[#EFECE4] hover:border-[#181715] disabled:opacity-60 text-[12px] font-semibold text-[#181715] rounded-sm transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#C85A32]" aria-hidden="true" />
+                    <span>
+                      {isSeedingSample
+                        ? 'Populating Studio Ledger…'
+                        : 'Populate Sample Studio Ledger'}
+                    </span>
+                  </button>
+                )
               )}
             </div>
           ) : (
@@ -399,10 +499,9 @@ export const TodayStudio: React.FC<TodayStudioProps> = ({
 
         <textarea
           rows={4}
-          value={dailyEntry.reflection}
-          onChange={(e) =>
-            onUpdateDailyEntry(selectedDate, { reflection: e.target.value })
-          }
+          value={reflectionDraft}
+          onChange={(e) => handleReflectionChange(e.target.value)}
+          onBlur={flushReflection}
           placeholder="Write quietly about what shifted today, observations worth keeping, or tomorrow’s opening priority..."
           aria-label="Evening reflection notes"
           className="mt-4 w-full px-4 py-3 text-[15px] leading-[24px] bg-[#FAF8F5] border border-[#E5E1D8] focus:border-[1.5px] focus:border-[#C85A32] rounded-sm text-[#181715] placeholder:text-[#9C968B] transition-colors"

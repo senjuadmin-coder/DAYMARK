@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import {
   AgendaAnchor,
   AppScreen,
@@ -7,8 +9,24 @@ import {
   TaskItem,
   TimerState,
 } from './types';
-import { createSeedData } from './data/seedData';
 import { toISODate } from './utils/dateUtils';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import {
+  createAnchorRecord,
+  createFolioRecord,
+  createTaskRecord,
+  deleteAnchorRecord,
+  deleteFolioRecord,
+  deleteTaskRecord,
+  fetchWorkspaceData,
+  seedSampleWorkspace,
+  updateAnchorRecord,
+  updateFolioRecord,
+  updateTaskRecord,
+  upsertDailyEntryRecord,
+  WorkspacePayload,
+} from './lib/daymarkApi';
+import { AuthGate } from './components/AuthGate';
 import { TopBar } from './components/TopBar';
 import { ReferenceRail } from './components/ReferenceRail';
 import { TodayStudio } from './components/TodayStudio';
@@ -17,15 +35,9 @@ import { FolioView } from './components/FolioView';
 import { ArchiveView } from './components/ArchiveView';
 import { TaskInspectorDrawer } from './components/TaskInspectorDrawer';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
+import { ToastBanner, ToastMessage } from './components/ToastBanner';
 
-const STORAGE_KEY = 'daymark_studio_v1';
-
-interface PersistedState {
-  tasks: TaskItem[];
-  folios: FolioProject[];
-  anchors: AgendaAnchor[];
-  dailyEntries: Record<string, DailyEntry>;
-}
+const PREFS_STORAGE_KEY = 'daymark_ui_prefs_v1';
 
 const TIMER_DURATIONS: Record<'focus' | 'deep' | 'break', number> = {
   focus: 25 * 60,
@@ -33,55 +45,158 @@ const TIMER_DURATIONS: Record<'focus' | 'deep' | 'break', number> = {
   break: 15 * 60,
 };
 
-function loadInitialState(todayIso: string): PersistedState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as PersistedState;
-      if (
-        Array.isArray(parsed.tasks) &&
-        Array.isArray(parsed.folios) &&
-        Array.isArray(parsed.anchors) &&
-        parsed.dailyEntries
-      ) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Fall back to fresh seed data if storage is unavailable or malformed
-  }
-  return createSeedData(todayIso);
+interface UiPreferences {
+  activeScreen?: AppScreen;
+  timerMode?: 'focus' | 'deep' | 'break';
 }
+
+function loadUiPreferences(): UiPreferences {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as UiPreferences;
+  } catch {
+    return {};
+  }
+}
+
+const EMPTY_WORKSPACE: WorkspacePayload = {
+  tasks: [],
+  folios: [],
+  anchors: [],
+  dailyEntries: {},
+};
 
 export default function App() {
   const todayIso = useMemo(() => toISODate(new Date()), []);
-  const [state, setState] = useState<PersistedState>(() => loadInitialState(todayIso));
+  const initialPrefs = useMemo(() => loadUiPreferences(), []);
 
-  const [activeScreen, setActiveScreen] = useState<AppScreen>('today');
+  // Auth Session State
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
+
+  // Supabase Workspace State
+  const [workspace, setWorkspace] = useState<WorkspacePayload>(EMPTY_WORKSPACE);
+  const [workspaceLoading, setWorkspaceLoading] = useState<boolean>(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [pendingOps, setPendingOps] = useState<number>(0);
+  const [isSeedingSample, setIsSeedingSample] = useState<boolean>(false);
+
+  // UI Navigation & Modal State
+  const [activeScreen, setActiveScreen] = useState<AppScreen>(
+    initialPrefs.activeScreen ?? 'today'
+  );
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [weekAnchorDate, setWeekAnchorDate] = useState<string>(todayIso);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [isQuickCaptureOpen, setIsQuickCaptureOpen] = useState(false);
 
+  // Toast Notifications
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const pushToast = useCallback((type: ToastMessage['type'], text: string) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const initialTimerMode = initialPrefs.timerMode ?? 'focus';
   const [timer, setTimer] = useState<TimerState>(() => ({
-    mode: 'focus',
-    secondsRemaining: TIMER_DURATIONS.focus,
-    totalSeconds: TIMER_DURATIONS.focus,
+    mode: initialTimerMode,
+    secondsRemaining: TIMER_DURATIONS[initialTimerMode],
+    totalSeconds: TIMER_DURATIONS[initialTimerMode],
     isRunning: false,
-    boundTaskId: state.tasks.find((t) => !t.completed)?.id ?? null,
+    boundTaskId: null,
   }));
 
-  // Persist workspace data
+  // Persist non-sensitive UI preferences in localStorage
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({
+          activeScreen,
+          timerMode: timer.mode,
+        })
+      );
     } catch {
       // Ignore storage quota errors
     }
-  }, [state]);
+  }, [activeScreen, timer.mode]);
+
+  // Listen to Supabase Auth Session
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let mounted = true;
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!mounted) return;
+        if (error) {
+          pushToast('error', error.message);
+        }
+        setSession(data.session ?? null);
+        setAuthLoading(false);
+      })
+      .catch(() => {
+        if (mounted) setAuthLoading(false);
+      });
+
+    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (!nextSession) {
+        setWorkspace(EMPTY_WORKSPACE);
+        setSelectedTaskId(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.subscription.unsubscribe();
+    };
+  }, [pushToast]);
+
+  const loadWorkspace = useCallback(async (userId: string) => {
+    setWorkspaceLoading(true);
+    setWorkspaceError(null);
+    try {
+      const data = await fetchWorkspaceData(userId);
+      setWorkspace(data);
+      setTimer((prev) => ({
+        ...prev,
+        boundTaskId:
+          prev.boundTaskId && data.tasks.some((t) => t.id === prev.boundTaskId)
+            ? prev.boundTaskId
+            : data.tasks.find((t) => !t.completed)?.id ?? null,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to load workspace from Supabase.';
+      setWorkspaceError(msg);
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session?.user?.id) {
+      void loadWorkspace(session.user.id);
+    }
+  }, [session?.user?.id, loadWorkspace]);
 
   // Global Cmd+K / Ctrl+K shortcut for Quick Capture
   useEffect(() => {
+    if (!session) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -90,28 +205,18 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [session]);
 
-  // Live focus timer countdown
+  // Live focus timer countdown (pure state update)
   useEffect(() => {
     if (!timer.isRunning) return;
     const interval = window.setInterval(() => {
       setTimer((prev) => {
+        if (!prev.isRunning) return prev;
         if (prev.secondsRemaining <= 1) {
-          // Record completed focus session on bound task
-          if (prev.mode !== 'break' && prev.boundTaskId) {
-            setState((s) => ({
-              ...s,
-              tasks: s.tasks.map((t) =>
-                t.id === prev.boundTaskId
-                  ? { ...t, focusSessions: t.focusSessions + 1 }
-                  : t
-              ),
-            }));
-          }
           return {
             ...prev,
-            secondsRemaining: prev.totalSeconds,
+            secondsRemaining: 0,
             isRunning: false,
           };
         }
@@ -124,133 +229,433 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [timer.isRunning]);
 
-  // Task Handlers
-  const handleAddTask = (
+  // Handle focus timer completion cleanly outside state updater
+  const handlingCompletionRef = useRef(false);
+  useEffect(() => {
+    if (timer.secondsRemaining !== 0 || timer.isRunning || handlingCompletionRef.current) {
+      return;
+    }
+    handlingCompletionRef.current = true;
+    const completedMode = timer.mode;
+    const boundTaskId = timer.boundTaskId;
+
+    setTimer((prev) => ({
+      ...prev,
+      secondsRemaining: prev.totalSeconds,
+      isRunning: false,
+    }));
+
+    if (completedMode !== 'break' && boundTaskId && session?.user?.id) {
+      const target = workspace.tasks.find((t) => t.id === boundTaskId);
+      if (target) {
+        const nextSessions = target.focusSessions + 1;
+        setPendingOps((n) => n + 1);
+        updateTaskRecord(session.user.id, boundTaskId, { focusSessions: nextSessions })
+          .then((updated) => {
+            setWorkspace((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((t) => (t.id === updated.id ? updated : t)),
+            }));
+            pushToast('success', 'Focus session recorded.');
+          })
+          .catch((err) => {
+            pushToast(
+              'error',
+              err instanceof Error ? err.message : 'Failed to log focus session.'
+            );
+          })
+          .finally(() => {
+            setPendingOps((n) => Math.max(0, n - 1));
+            handlingCompletionRef.current = false;
+          });
+        return;
+      }
+    }
+
+    pushToast(
+      'success',
+      completedMode === 'break' ? 'Rest interval complete.' : 'Focus interval complete.'
+    );
+    handlingCompletionRef.current = false;
+  }, [
+    timer.secondsRemaining,
+    timer.isRunning,
+    timer.mode,
+    timer.boundTaskId,
+    session?.user?.id,
+    workspace.tasks,
+    pushToast,
+  ]);
+
+  const userId = session?.user?.id ?? null;
+
+  // Task CRUD Handlers
+  const handleAddTask = async (
     draft: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>
   ) => {
-    const newTask: TaskItem = {
-      ...draft,
-      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      subtasks: [],
-      focusSessions: 0,
-      createdAt: todayIso,
-    };
-    setState((prev) => ({
-      ...prev,
-      tasks: [newTask, ...prev.tasks],
-    }));
+    if (!userId) return;
+    setPendingOps((n) => n + 1);
+    try {
+      const created = await createTaskRecord(userId, draft);
+      setWorkspace((prev) => ({
+        ...prev,
+        tasks: [created, ...prev.tasks],
+      }));
+      pushToast('success', 'Commitment saved to ledger.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save commitment.';
+      pushToast('error', msg);
+      throw err;
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  const handleToggleComplete = (taskId: string) => {
-    setState((prev) => ({
+  const handleToggleComplete = async (taskId: string) => {
+    if (!userId) return;
+    const target = workspace.tasks.find((t) => t.id === taskId);
+    if (!target) return;
+
+    const nextCompleted = !target.completed;
+    const nextCompletedAt = nextCompleted ? new Date().toISOString() : undefined;
+
+    setWorkspace((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
         t.id === taskId
-          ? {
-              ...t,
-              completed: !t.completed,
-              completedAt: !t.completed ? new Date().toISOString() : undefined,
-            }
+          ? { ...t, completed: nextCompleted, completedAt: nextCompletedAt }
           : t
       ),
     }));
+
+    setPendingOps((n) => n + 1);
+    try {
+      const updated = await updateTaskRecord(userId, taskId, {
+        completed: nextCompleted,
+        completedAt: nextCompletedAt,
+      });
+      setWorkspace((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === updated.id ? updated : t)),
+      }));
+    } catch (err) {
+      setWorkspace((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === target.id ? target : t)),
+      }));
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update commitment.'
+      );
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  const handleUpdateTask = (taskId: string, patch: Partial<TaskItem>) => {
-    setState((prev) => ({
+  const handleUpdateTask = async (taskId: string, patch: Partial<TaskItem>) => {
+    if (!userId) return;
+    const previous = workspace.tasks.find((t) => t.id === taskId);
+    if (!previous) return;
+
+    setWorkspace((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
     }));
+
+    setPendingOps((n) => n + 1);
+    try {
+      const updated = await updateTaskRecord(userId, taskId, patch);
+      setWorkspace((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === updated.id ? updated : t)),
+      }));
+    } catch (err) {
+      setWorkspace((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === previous.id ? previous : t)),
+      }));
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update commitment.'
+      );
+      throw err;
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  const handleDeleteTask = (taskId: string) => {
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.filter((t) => t.id !== taskId),
-    }));
-    setTimer((prev) =>
-      prev.boundTaskId === taskId ? { ...prev, boundTaskId: null } : prev
-    );
+  const handleDeleteTask = async (taskId: string) => {
+    if (!userId) return;
+    setPendingOps((n) => n + 1);
+    try {
+      await deleteTaskRecord(userId, taskId);
+      setWorkspace((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== taskId),
+      }));
+      setTimer((prev) =>
+        prev.boundTaskId === taskId ? { ...prev, boundTaskId: null } : prev
+      );
+      setSelectedTaskId((curr) => (curr === taskId ? null : curr));
+      pushToast('success', 'Commitment removed.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to delete commitment.'
+      );
+      throw err;
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  // Anchor Handlers
-  const handleAddAnchor = (draft: Omit<AgendaAnchor, 'id'>) => {
-    const newAnchor: AgendaAnchor = {
-      ...draft,
-      id: `anc-${Date.now()}`,
-    };
-    setState((prev) => ({
-      ...prev,
-      anchors: [...prev.anchors, newAnchor],
-    }));
+  // Anchor CRUD Handlers
+  const handleAddAnchor = async (draft: Omit<AgendaAnchor, 'id'>) => {
+    if (!userId) return;
+    setPendingOps((n) => n + 1);
+    try {
+      const created = await createAnchorRecord(userId, draft);
+      setWorkspace((prev) => ({
+        ...prev,
+        anchors: [...prev.anchors, created],
+      }));
+      pushToast('success', 'Agenda anchor recorded.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to save agenda anchor.'
+      );
+      throw err;
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  const handleToggleAnchor = (id: string) => {
-    setState((prev) => ({
+  const handleToggleAnchor = async (id: string) => {
+    if (!userId) return;
+    const target = workspace.anchors.find((a) => a.id === id);
+    if (!target) return;
+
+    const nextCompleted = !target.completed;
+    setWorkspace((prev) => ({
       ...prev,
       anchors: prev.anchors.map((a) =>
-        a.id === id ? { ...a, completed: !a.completed } : a
+        a.id === id ? { ...a, completed: nextCompleted } : a
       ),
     }));
+
+    setPendingOps((n) => n + 1);
+    try {
+      const updated = await updateAnchorRecord(userId, id, {
+        completed: nextCompleted,
+      });
+      setWorkspace((prev) => ({
+        ...prev,
+        anchors: prev.anchors.map((a) => (a.id === updated.id ? updated : a)),
+      }));
+    } catch (err) {
+      setWorkspace((prev) => ({
+        ...prev,
+        anchors: prev.anchors.map((a) => (a.id === target.id ? target : a)),
+      }));
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update agenda anchor.'
+      );
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  const handleDeleteAnchor = (id: string) => {
-    setState((prev) => ({
+  const handleDeleteAnchor = async (id: string) => {
+    if (!userId) return;
+    const previous = workspace.anchors;
+    setWorkspace((prev) => ({
       ...prev,
       anchors: prev.anchors.filter((a) => a.id !== id),
     }));
+
+    setPendingOps((n) => n + 1);
+    try {
+      await deleteAnchorRecord(userId, id);
+      pushToast('success', 'Agenda anchor removed.');
+    } catch (err) {
+      setWorkspace((prev) => ({
+        ...prev,
+        anchors: previous,
+      }));
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to delete agenda anchor.'
+      );
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
   // Daily Entry Handlers
-  const currentDailyEntry: DailyEntry = state.dailyEntries[selectedDate] || {
+  const currentDailyEntry: DailyEntry = workspace.dailyEntries[selectedDate] || {
     date: selectedDate,
     intention: '',
     reflection: '',
     promptIndex: 0,
   };
 
-  const handleUpdateDailyEntry = (date: string, patch: Partial<DailyEntry>) => {
-    setState((prev) => {
-      const existing: DailyEntry = prev.dailyEntries[date] || {
-        date,
-        intention: '',
-        reflection: '',
-        promptIndex: 0,
-      };
-      return {
+  const handleUpdateDailyEntry = async (date: string, patch: Partial<DailyEntry>) => {
+    if (!userId) return;
+    const existing: DailyEntry = workspace.dailyEntries[date] || {
+      date,
+      intention: '',
+      reflection: '',
+      promptIndex: 0,
+    };
+    const merged: DailyEntry = { ...existing, ...patch, date };
+
+    setWorkspace((prev) => ({
+      ...prev,
+      dailyEntries: {
+        ...prev.dailyEntries,
+        [date]: merged,
+      },
+    }));
+
+    setPendingOps((n) => n + 1);
+    try {
+      const saved = await upsertDailyEntryRecord(userId, merged);
+      setWorkspace((prev) => ({
         ...prev,
         dailyEntries: {
           ...prev.dailyEntries,
-          [date]: { ...existing, ...patch },
+          [date]: saved,
         },
-      };
-    });
+      }));
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to save daily entry.'
+      );
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  // Folio Handlers
-  const handleAddFolio = (
+  // Folio CRUD Handlers
+  const handleAddFolio = async (
     draft: Omit<FolioProject, 'id' | 'indexLabel' | 'updatedAt'>
   ) => {
-    const nextNum = String(state.folios.length + 1).padStart(2, '0');
-    const newFolio: FolioProject = {
-      ...draft,
-      id: `folio-${Date.now()}`,
-      indexLabel: `Folio ${nextNum}`,
-      updatedAt: todayIso,
-    };
-    setState((prev) => ({
-      ...prev,
-      folios: [...prev.folios, newFolio],
-    }));
+    if (!userId) return;
+    const maxNum = workspace.folios.reduce((max, f) => {
+      const match = /(\d+)/.exec(f.indexLabel);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, workspace.folios.length);
+    const indexLabel = `Folio ${String(maxNum + 1).padStart(2, '0')}`;
+
+    setPendingOps((n) => n + 1);
+    try {
+      const created = await createFolioRecord(userId, draft, indexLabel);
+      setWorkspace((prev) => ({
+        ...prev,
+        folios: [...prev.folios, created],
+      }));
+      pushToast('success', `${created.indexLabel} opened.`);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to create folio.'
+      );
+      throw err;
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
   };
 
-  const handleUpdateFolio = (id: string, patch: Partial<FolioProject>) => {
-    setState((prev) => ({
+  const handleUpdateFolio = async (id: string, patch: Partial<FolioProject>) => {
+    if (!userId) return;
+    const previous = workspace.folios.find((f) => f.id === id);
+    if (!previous) return;
+
+    setWorkspace((prev) => ({
       ...prev,
       folios: prev.folios.map((f) =>
         f.id === id ? { ...f, ...patch, updatedAt: todayIso } : f
       ),
     }));
+
+    setPendingOps((n) => n + 1);
+    try {
+      const updated = await updateFolioRecord(userId, id, patch);
+      setWorkspace((prev) => ({
+        ...prev,
+        folios: prev.folios.map((f) => (f.id === updated.id ? updated : f)),
+      }));
+    } catch (err) {
+      setWorkspace((prev) => ({
+        ...prev,
+        folios: prev.folios.map((f) => (f.id === previous.id ? previous : f)),
+      }));
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update folio.'
+      );
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
+  };
+
+  const handleDeleteFolio = async (id: string) => {
+    if (!userId) return;
+    setPendingOps((n) => n + 1);
+    try {
+      await deleteFolioRecord(userId, id);
+      setWorkspace((prev) => ({
+        ...prev,
+        folios: prev.folios.filter((f) => f.id !== id),
+        tasks: prev.tasks.map((t) =>
+          t.folioId === id ? { ...t, folioId: undefined } : t
+        ),
+      }));
+      pushToast('success', 'Folio removed.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to delete folio.'
+      );
+      throw err;
+    } finally {
+      setPendingOps((n) => Math.max(0, n - 1));
+    }
+  };
+
+  const handleSeedSample = async () => {
+    if (!userId) return;
+    setIsSeedingSample(true);
+    try {
+      const seeded = await seedSampleWorkspace(userId, todayIso);
+      setWorkspace(seeded);
+      setTimer((prev) => ({
+        ...prev,
+        boundTaskId: seeded.tasks.find((t) => !t.completed)?.id ?? null,
+      }));
+      pushToast('success', 'Sample studio ledger added to Supabase.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to populate sample data.'
+      );
+    } finally {
+      setIsSeedingSample(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      pushToast('error', error.message);
+      return;
+    }
+    setWorkspace(EMPTY_WORKSPACE);
+    setSelectedTaskId(null);
   };
 
   // Timer Handlers
@@ -294,26 +699,53 @@ export default function App() {
   };
 
   // Derived collections
-  const tasksForSelectedDate = state.tasks.filter((t) => t.date === selectedDate);
-  const anchorsForSelectedDate = state.anchors.filter((a) => a.date === selectedDate);
+  const tasksForSelectedDate = workspace.tasks.filter((t) => t.date === selectedDate);
+  const anchorsForSelectedDate = workspace.anchors.filter((a) => a.date === selectedDate);
 
   const tasksByDate = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const t of state.tasks) {
+    for (const t of workspace.tasks) {
       if (!t.completed) {
         map[t.date] = (map[t.date] || 0) + 1;
       }
     }
     return map;
-  }, [state.tasks]);
+  }, [workspace.tasks]);
 
-  const selectedTask = state.tasks.find((t) => t.id === selectedTaskId) || null;
-  const boundTask = state.tasks.find((t) => t.id === timer.boundTaskId);
+  const selectedTask = workspace.tasks.find((t) => t.id === selectedTaskId) || null;
+  const boundTask = workspace.tasks.find((t) => t.id === timer.boundTaskId);
 
   const handleOpenDay = (iso: string) => {
     setSelectedDate(iso);
     setActiveScreen('today');
   };
+
+  // Gate 1: Initial auth check
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAF8F5] text-[#5E5A54]">
+        <div className="flex items-center gap-3 font-serif italic text-[18px]">
+          <Loader2 className="w-5 h-5 animate-spin text-[#C85A32]" aria-hidden="true" />
+          <span>Opening studio ledger…</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate 2: Supabase unconfigured or user not authenticated
+  if (!isSupabaseConfigured || !session) {
+    return (
+      <>
+        <AuthGate />
+        <ToastBanner toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  const canSeedSample =
+    workspace.tasks.length === 0 &&
+    workspace.folios.length === 0 &&
+    workspace.anchors.length === 0;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF8F5] text-[#181715]">
@@ -321,41 +753,116 @@ export default function App() {
         activeScreen={activeScreen}
         onNavigate={setActiveScreen}
         onOpenQuickCapture={() => setIsQuickCaptureOpen(true)}
+        userEmail={session.user.email}
+        isSyncing={pendingOps > 0}
+        onSignOut={handleSignOut}
       />
 
       {/* Main Content Canvas */}
       <main className="flex-1 w-full max-w-[1360px] mx-auto px-5 sm:px-10 py-8 sm:py-10">
-        {activeScreen === 'today' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-            {/* 3-Column Reference Rail */}
-            <div className="lg:col-span-4 xl:col-span-3 order-2 lg:order-1">
-              <ReferenceRail
-                selectedDate={selectedDate}
-                todayIso={todayIso}
-                onSelectDate={setSelectedDate}
-                tasksByDate={tasksByDate}
-                anchors={anchorsForSelectedDate}
-                onAddAnchor={handleAddAnchor}
-                onToggleAnchor={handleToggleAnchor}
-                onDeleteAnchor={handleDeleteAnchor}
-                timer={timer}
-                boundTask={boundTask}
-                onToggleTimer={handleToggleTimer}
-                onResetTimer={handleResetTimer}
-                onChangeTimerMode={handleChangeTimerMode}
+        {workspaceLoading ? (
+          <div className="py-24 flex flex-col items-center justify-center gap-3 text-[#5E5A54]">
+            <Loader2 className="w-5 h-5 animate-spin text-[#C85A32]" aria-hidden="true" />
+            <p className="font-serif italic text-[18px]">
+              Retrieving your broadsheet from Supabase…
+            </p>
+          </div>
+        ) : workspaceError ? (
+          <div className="max-w-xl mx-auto my-12 bg-[#F8F6F0] border border-[#BA1A1A]/40 rounded-sm p-8 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertCircle
+                className="w-5 h-5 text-[#BA1A1A] shrink-0 mt-0.5"
+                aria-hidden="true"
               />
+              <div>
+                <h1 className="font-serif text-[22px] font-semibold text-[#181715]">
+                  Unable to Load Workspace
+                </h1>
+                <p className="mt-1 text-[14px] leading-[22px] text-[#5E5A54]">
+                  {workspaceError}
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => void loadWorkspace(session.user.id)}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] rounded-sm text-[13px] font-semibold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Retry Connection</span>
+            </button>
+          </div>
+        ) : (
+          <>
+            {activeScreen === 'today' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+                {/* 3-Column Reference Rail */}
+                <div className="lg:col-span-4 xl:col-span-3 order-2 lg:order-1">
+                  <ReferenceRail
+                    selectedDate={selectedDate}
+                    todayIso={todayIso}
+                    onSelectDate={setSelectedDate}
+                    tasksByDate={tasksByDate}
+                    anchors={anchorsForSelectedDate}
+                    onAddAnchor={handleAddAnchor}
+                    onToggleAnchor={handleToggleAnchor}
+                    onDeleteAnchor={handleDeleteAnchor}
+                    timer={timer}
+                    boundTask={boundTask}
+                    onToggleTimer={handleToggleTimer}
+                    onResetTimer={handleResetTimer}
+                    onChangeTimerMode={handleChangeTimerMode}
+                  />
+                </div>
 
-            {/* 9-Column Work Studio */}
-            <div className="lg:col-span-8 xl:col-span-9 order-1 lg:order-2">
-              <TodayStudio
-                selectedDate={selectedDate}
+                {/* 9-Column Work Studio */}
+                <div className="lg:col-span-8 xl:col-span-9 order-1 lg:order-2">
+                  <TodayStudio
+                    selectedDate={selectedDate}
+                    todayIso={todayIso}
+                    onSelectDate={setSelectedDate}
+                    tasks={tasksForSelectedDate}
+                    folios={workspace.folios}
+                    dailyEntry={currentDailyEntry}
+                    onUpdateDailyEntry={handleUpdateDailyEntry}
+                    onAddTask={handleAddTask}
+                    onToggleComplete={handleToggleComplete}
+                    selectedTaskId={selectedTaskId}
+                    onSelectTask={setSelectedTaskId}
+                    timer={timer}
+                    onBindFocusTask={handleBindFocusTask}
+                    canSeedSample={canSeedSample}
+                    isSeedingSample={isSeedingSample}
+                    onSeedSample={handleSeedSample}
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeScreen === 'week' && (
+              <WeekSpread
+                anchorDate={weekAnchorDate}
                 todayIso={todayIso}
-                onSelectDate={setSelectedDate}
-                tasks={tasksForSelectedDate}
-                folios={state.folios}
-                dailyEntry={currentDailyEntry}
-                onUpdateDailyEntry={handleUpdateDailyEntry}
+                tasks={workspace.tasks}
+                anchors={workspace.anchors}
+                folios={workspace.folios}
+                dailyEntries={workspace.dailyEntries}
+                onShiftWeek={setWeekAnchorDate}
+                onOpenDay={handleOpenDay}
+                onToggleComplete={handleToggleComplete}
+                onSelectTask={setSelectedTaskId}
+                onAddTask={handleAddTask}
+              />
+            )}
+
+            {activeScreen === 'folio' && (
+              <FolioView
+                folios={workspace.folios}
+                tasks={workspace.tasks}
+                todayIso={todayIso}
+                onAddFolio={handleAddFolio}
+                onUpdateFolio={handleUpdateFolio}
+                onDeleteFolio={handleDeleteFolio}
                 onAddTask={handleAddTask}
                 onToggleComplete={handleToggleComplete}
                 selectedTaskId={selectedTaskId}
@@ -363,50 +870,18 @@ export default function App() {
                 timer={timer}
                 onBindFocusTask={handleBindFocusTask}
               />
-            </div>
-          </div>
-        )}
+            )}
 
-        {activeScreen === 'week' && (
-          <WeekSpread
-            anchorDate={weekAnchorDate}
-            todayIso={todayIso}
-            tasks={state.tasks}
-            anchors={state.anchors}
-            folios={state.folios}
-            dailyEntries={state.dailyEntries}
-            onShiftWeek={setWeekAnchorDate}
-            onOpenDay={handleOpenDay}
-            onToggleComplete={handleToggleComplete}
-            onSelectTask={setSelectedTaskId}
-            onAddTask={handleAddTask}
-          />
-        )}
-
-        {activeScreen === 'folio' && (
-          <FolioView
-            folios={state.folios}
-            tasks={state.tasks}
-            todayIso={todayIso}
-            onAddFolio={handleAddFolio}
-            onUpdateFolio={handleUpdateFolio}
-            onAddTask={handleAddTask}
-            onToggleComplete={handleToggleComplete}
-            selectedTaskId={selectedTaskId}
-            onSelectTask={setSelectedTaskId}
-            timer={timer}
-            onBindFocusTask={handleBindFocusTask}
-          />
-        )}
-
-        {activeScreen === 'archive' && (
-          <ArchiveView
-            tasks={state.tasks}
-            folios={state.folios}
-            dailyEntries={state.dailyEntries}
-            onRestoreTask={handleToggleComplete}
-            onOpenDay={handleOpenDay}
-          />
+            {activeScreen === 'archive' && (
+              <ArchiveView
+                tasks={workspace.tasks}
+                folios={workspace.folios}
+                dailyEntries={workspace.dailyEntries}
+                onRestoreTask={handleToggleComplete}
+                onOpenDay={handleOpenDay}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -439,7 +914,7 @@ export default function App() {
       {/* Task Inspector Drawer */}
       <TaskInspectorDrawer
         task={selectedTask}
-        folios={state.folios}
+        folios={workspace.folios}
         onClose={() => setSelectedTaskId(null)}
         onUpdateTask={handleUpdateTask}
         onDeleteTask={handleDeleteTask}
@@ -450,11 +925,13 @@ export default function App() {
       <QuickCaptureModal
         isOpen={isQuickCaptureOpen}
         defaultDate={selectedDate}
-        folios={state.folios}
+        folios={workspace.folios}
         onClose={() => setIsQuickCaptureOpen(false)}
         onAddTask={handleAddTask}
         onAddAnchor={handleAddAnchor}
       />
+
+      <ToastBanner toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

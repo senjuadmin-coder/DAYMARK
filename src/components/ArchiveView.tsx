@@ -7,7 +7,7 @@ interface ArchiveViewProps {
   tasks: TaskItem[];
   folios: FolioProject[];
   dailyEntries: Record<string, DailyEntry>;
-  onRestoreTask: (taskId: string) => void;
+  onRestoreTask: (taskId: string) => Promise<void> | void;
   onOpenDay: (iso: string) => void;
 }
 

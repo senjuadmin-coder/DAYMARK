@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play, Pause, RotateCcw, Plus, X, Check } from 'lucide-react';
 import { AgendaAnchor, TaskItem, TimerState } from '../types';
 import {
@@ -15,9 +15,9 @@ interface ReferenceRailProps {
   onSelectDate: (iso: string) => void;
   tasksByDate: Record<string, number>;
   anchors: AgendaAnchor[];
-  onAddAnchor: (anchor: Omit<AgendaAnchor, 'id'>) => void;
-  onToggleAnchor: (id: string) => void;
-  onDeleteAnchor: (id: string) => void;
+  onAddAnchor: (anchor: Omit<AgendaAnchor, 'id'>) => Promise<void> | void;
+  onToggleAnchor: (id: string) => Promise<void> | void;
+  onDeleteAnchor: (id: string) => Promise<void> | void;
   timer: TimerState;
   boundTask?: TaskItem;
   onToggleTimer: () => void;
@@ -52,6 +52,18 @@ export const ReferenceRail: React.FC<ReferenceRailProps> = ({
   const [anchorTime, setAnchorTime] = useState('15:00');
   const [anchorTitle, setAnchorTitle] = useState('');
   const [anchorLocation, setAnchorLocation] = useState('');
+  const [anchorError, setAnchorError] = useState<string | null>(null);
+  const [isSavingAnchor, setIsSavingAnchor] = useState(false);
+
+  useEffect(() => {
+    const parsed = parseISODate(selectedDate);
+    setCalendarMonth((prev) => {
+      if (prev.year === parsed.getFullYear() && prev.month === parsed.getMonth()) {
+        return prev;
+      }
+      return { year: parsed.getFullYear(), month: parsed.getMonth() };
+    });
+  }, [selectedDate]);
 
   const calendarCells = getMonthCalendarCells(calendarMonth.year, calendarMonth.month);
   const displayMonthDate = new Date(calendarMonth.year, calendarMonth.month, 1);
@@ -61,19 +73,30 @@ export const ReferenceRail: React.FC<ReferenceRailProps> = ({
     setCalendarMonth({ year: next.getFullYear(), month: next.getMonth() });
   };
 
-  const handleAnchorSubmit = (e: React.FormEvent) => {
+  const handleAnchorSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!anchorTitle.trim()) return;
-    onAddAnchor({
-      date: selectedDate,
-      time: anchorTime || '09:00',
-      title: anchorTitle.trim(),
-      location: anchorLocation.trim() || undefined,
-      completed: false,
-    });
-    setAnchorTitle('');
-    setAnchorLocation('');
-    setIsAddingAnchor(false);
+    if (!anchorTitle.trim()) {
+      setAnchorError('Enter a title for this agenda anchor.');
+      return;
+    }
+    setAnchorError(null);
+    setIsSavingAnchor(true);
+    try {
+      await onAddAnchor({
+        date: selectedDate,
+        time: anchorTime || '09:00',
+        title: anchorTitle.trim(),
+        location: anchorLocation.trim() || undefined,
+        completed: false,
+      });
+      setAnchorTitle('');
+      setAnchorLocation('');
+      setIsAddingAnchor(false);
+    } catch {
+      // Error surfaced via toast notification in App
+    } finally {
+      setIsSavingAnchor(false);
+    }
   };
 
   const sortedAnchors = [...anchors].sort((a, b) => a.time.localeCompare(b.time));
@@ -305,7 +328,10 @@ export const ReferenceRail: React.FC<ReferenceRailProps> = ({
               <input
                 type="text"
                 value={anchorTitle}
-                onChange={(e) => setAnchorTitle(e.target.value)}
+                onChange={(e) => {
+                  setAnchorTitle(e.target.value);
+                  if (anchorError) setAnchorError(null);
+                }}
                 placeholder="Appointment or milestone..."
                 aria-label="Anchor title"
                 className="flex-1 min-w-0 px-2.5 py-1.5 text-[13px] bg-[#FAF8F5] border border-[#E5E1D8] focus:border-[#C85A32] rounded-sm text-[#181715] placeholder:text-[#9C968B]"
@@ -322,11 +348,15 @@ export const ReferenceRail: React.FC<ReferenceRailProps> = ({
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] rounded-sm text-[12px] font-semibold transition-colors cursor-pointer"
+                disabled={isSavingAnchor}
+                className="px-3 py-1.5 bg-[#181715] text-[#FAF8F5] hover:bg-[#C85A32] disabled:opacity-60 rounded-sm text-[12px] font-semibold transition-colors cursor-pointer"
               >
-                Save
+                {isSavingAnchor ? 'Saving…' : 'Save'}
               </button>
             </div>
+            {anchorError && (
+              <p className="text-[12px] text-[#BA1A1A]">{anchorError}</p>
+            )}
           </form>
         )}
 

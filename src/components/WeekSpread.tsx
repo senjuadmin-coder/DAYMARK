@@ -19,9 +19,11 @@ interface WeekSpreadProps {
   dailyEntries: Record<string, DailyEntry>;
   onShiftWeek: (nextAnchor: string) => void;
   onOpenDay: (iso: string) => void;
-  onToggleComplete: (taskId: string) => void;
+  onToggleComplete: (taskId: string) => Promise<void> | void;
   onSelectTask: (taskId: string) => void;
-  onAddTask: (task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>) => void;
+  onAddTask: (
+    task: Omit<TaskItem, 'id' | 'createdAt' | 'focusSessions' | 'subtasks'>
+  ) => Promise<void> | void;
 }
 
 export const WeekSpread: React.FC<WeekSpreadProps> = ({
@@ -40,6 +42,8 @@ export const WeekSpread: React.FC<WeekSpreadProps> = ({
   const weekDates = getWeekDates(anchorDate);
   const [quickAddDay, setQuickAddDay] = useState<string | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [isAdding, setIsAdding] = useState(false);
 
   const folioMap = new Map(folios.map((f) => [f.id, f]));
 
@@ -51,20 +55,31 @@ export const WeekSpread: React.FC<WeekSpreadProps> = ({
     weekDates[6]
   )}, ${parseISODate(weekDates[0]).getFullYear()}`;
 
-  const handleDayQuickAdd = (e: React.FormEvent, iso: string) => {
+  const handleDayQuickAdd = async (e: React.FormEvent, iso: string) => {
     e.preventDefault();
-    if (!quickTitle.trim()) return;
-    onAddTask({
-      title: quickTitle.trim(),
-      completed: false,
-      date: iso,
-      priority: 'standard',
-      category: 'Editorial',
-      estimatedMinutes: 30,
-      notes: '',
-    });
-    setQuickTitle('');
-    setQuickAddDay(null);
+    if (!quickTitle.trim()) {
+      setQuickError('Enter a task title.');
+      return;
+    }
+    setQuickError(null);
+    setIsAdding(true);
+    try {
+      await onAddTask({
+        title: quickTitle.trim(),
+        completed: false,
+        date: iso,
+        priority: 'standard',
+        category: 'Editorial',
+        estimatedMinutes: 30,
+        notes: '',
+      });
+      setQuickTitle('');
+      setQuickAddDay(null);
+    } catch {
+      // Error surfaced via toast notification in App
+    } finally {
+      setIsAdding(false);
+    }
   };
 
   return (
@@ -251,16 +266,23 @@ export const WeekSpread: React.FC<WeekSpreadProps> = ({
                       type="text"
                       autoFocus
                       value={quickTitle}
-                      onChange={(e) => setQuickTitle(e.target.value)}
+                      onChange={(e) => {
+                        setQuickTitle(e.target.value);
+                        if (quickError) setQuickError(null);
+                      }}
                       placeholder="Task title..."
                       className="w-full px-2 py-1 text-[12px] bg-[#FAF8F5] border border-[#C85A32] rounded-sm text-[#181715]"
                     />
+                    {quickError && (
+                      <p className="text-[11px] text-[#BA1A1A]">{quickError}</p>
+                    )}
                     <div className="flex justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
                           setQuickAddDay(null);
                           setQuickTitle('');
+                          setQuickError(null);
                         }}
                         className="px-2 py-0.5 text-[11px] text-[#5E5A54] hover:text-[#181715] cursor-pointer"
                       >
@@ -268,9 +290,10 @@ export const WeekSpread: React.FC<WeekSpreadProps> = ({
                       </button>
                       <button
                         type="submit"
-                        className="px-2.5 py-0.5 bg-[#181715] text-[#FAF8F5] text-[11px] font-semibold rounded-sm cursor-pointer"
+                        disabled={isAdding}
+                        className="px-2.5 py-0.5 bg-[#181715] text-[#FAF8F5] disabled:opacity-60 text-[11px] font-semibold rounded-sm cursor-pointer"
                       >
-                        Add
+                        {isAdding ? 'Adding…' : 'Add'}
                       </button>
                     </div>
                   </form>
@@ -280,6 +303,7 @@ export const WeekSpread: React.FC<WeekSpreadProps> = ({
                     onClick={() => {
                       setQuickAddDay(iso);
                       setQuickTitle('');
+                      setQuickError(null);
                     }}
                     className="w-full inline-flex items-center justify-center gap-1 py-1 text-[11px] font-semibold text-[#5E5A54] hover:text-[#C85A32] transition-colors cursor-pointer"
                   >

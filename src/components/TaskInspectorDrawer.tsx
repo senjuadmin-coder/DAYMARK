@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Plus, Trash2, Check, Play } from 'lucide-react';
 import { FolioProject, TaskCategory, TaskItem, TaskPriority } from '../types';
 
@@ -6,8 +6,8 @@ interface TaskInspectorDrawerProps {
   task: TaskItem | null;
   folios: FolioProject[];
   onClose: () => void;
-  onUpdateTask: (taskId: string, patch: Partial<TaskItem>) => void;
-  onDeleteTask: (taskId: string) => void;
+  onUpdateTask: (taskId: string, patch: Partial<TaskItem>) => Promise<void> | void;
+  onDeleteTask: (taskId: string) => Promise<void> | void;
   onBindFocusTask: (taskId: string) => void;
 }
 
@@ -28,8 +28,104 @@ export const TaskInspectorDrawer: React.FC<TaskInspectorDrawerProps> = ({
   onBindFocusTask,
 }) => {
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
+  const [titleDraft, setTitleDraft] = useState(task?.title ?? '');
+  const [notesDraft, setNotesDraft] = useState(task?.notes ?? '');
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const titleDebounceRef = useRef<number | null>(null);
+  const notesDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setNewSubtaskTitle('');
+    setTitleDraft(task?.title ?? '');
+    setNotesDraft(task?.notes ?? '');
+    setTitleError(null);
+    setIsDeleting(false);
+  }, [task?.id]);
+
+  useEffect(() => {
+    if (task && titleDraft !== task.title && !titleDebounceRef.current) {
+      setTitleDraft(task.title);
+    }
+  }, [task?.title]);
+
+  useEffect(() => {
+    if (task && notesDraft !== task.notes && !notesDebounceRef.current) {
+      setNotesDraft(task.notes);
+    }
+  }, [task?.notes]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && task) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [task, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (titleDebounceRef.current) window.clearTimeout(titleDebounceRef.current);
+      if (notesDebounceRef.current) window.clearTimeout(notesDebounceRef.current);
+    };
+  }, []);
 
   if (!task) return null;
+
+  const handleTitleChange = (value: string) => {
+    setTitleDraft(value);
+    if (!value.trim()) {
+      setTitleError('Commitment title cannot be empty.');
+      if (titleDebounceRef.current) window.clearTimeout(titleDebounceRef.current);
+      return;
+    }
+    setTitleError(null);
+    if (titleDebounceRef.current) window.clearTimeout(titleDebounceRef.current);
+    const currentId = task.id;
+    titleDebounceRef.current = window.setTimeout(() => {
+      titleDebounceRef.current = null;
+      void onUpdateTask(currentId, { title: value.trim() });
+    }, 550);
+  };
+
+  const flushTitle = () => {
+    if (titleDebounceRef.current) {
+      window.clearTimeout(titleDebounceRef.current);
+      titleDebounceRef.current = null;
+    }
+    const clean = titleDraft.trim();
+    if (!clean) {
+      setTitleDraft(task.title);
+      setTitleError(null);
+      return;
+    }
+    if (clean !== task.title) {
+      void onUpdateTask(task.id, { title: clean });
+    }
+  };
+
+  const handleNotesChange = (value: string) => {
+    setNotesDraft(value);
+    if (notesDebounceRef.current) window.clearTimeout(notesDebounceRef.current);
+    const currentId = task.id;
+    notesDebounceRef.current = window.setTimeout(() => {
+      notesDebounceRef.current = null;
+      void onUpdateTask(currentId, { notes: value });
+    }, 650);
+  };
+
+  const flushNotes = () => {
+    if (notesDebounceRef.current) {
+      window.clearTimeout(notesDebounceRef.current);
+      notesDebounceRef.current = null;
+    }
+    if (notesDraft !== task.notes) {
+      void onUpdateTask(task.id, { notes: notesDraft });
+    }
+  };
 
   const handleAddSubtask = (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +138,7 @@ export const TaskInspectorDrawer: React.FC<TaskInspectorDrawerProps> = ({
         completed: false,
       },
     ];
-    onUpdateTask(task.id, { subtasks: next });
+    void onUpdateTask(task.id, { subtasks: next });
     setNewSubtaskTitle('');
   };
 
@@ -50,12 +146,24 @@ export const TaskInspectorDrawer: React.FC<TaskInspectorDrawerProps> = ({
     const next = task.subtasks.map((s) =>
       s.id === subId ? { ...s, completed: !s.completed } : s
     );
-    onUpdateTask(task.id, { subtasks: next });
+    void onUpdateTask(task.id, { subtasks: next });
   };
 
   const removeSubtask = (subId: string) => {
     const next = task.subtasks.filter((s) => s.id !== subId);
-    onUpdateTask(task.id, { subtasks: next });
+    void onUpdateTask(task.id, { subtasks: next });
+  };
+
+  const handleDelete = async () => {
+    setIsDeleting(true);
+    try {
+      await onDeleteTask(task.id);
+      onClose();
+    } catch {
+      // Error surfaced via toast notification in App
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -116,15 +224,21 @@ export const TaskInspectorDrawer: React.FC<TaskInspectorDrawerProps> = ({
             >
               {task.completed && <Check className="w-3 h-3 stroke-[2.5]" aria-hidden="true" />}
             </button>
-            <textarea
-              rows={2}
-              value={task.title}
-              onChange={(e) => onUpdateTask(task.id, { title: e.target.value })}
-              aria-label="Task title"
-              className={`w-full resize-none font-serif text-[22px] leading-[30px] font-medium bg-transparent border border-transparent focus:border-[#C85A32] focus:bg-[#FFFFFF] rounded-sm px-2 py-1 -mx-2 -my-1 transition-colors ${
-                task.completed ? 'text-[#9C968B] line-through' : 'text-[#181715]'
-              }`}
-            />
+            <div className="flex-1 min-w-0">
+              <textarea
+                rows={2}
+                value={titleDraft}
+                onChange={(e) => handleTitleChange(e.target.value)}
+                onBlur={flushTitle}
+                aria-label="Task title"
+                className={`w-full resize-none font-serif text-[22px] leading-[30px] font-medium bg-transparent border border-transparent focus:border-[#C85A32] focus:bg-[#FFFFFF] rounded-sm px-2 py-1 -mx-2 -my-1 transition-colors ${
+                  task.completed ? 'text-[#9C968B] line-through' : 'text-[#181715]'
+                }`}
+              />
+              {titleError && (
+                <p className="mt-1 text-[12px] text-[#BA1A1A]">{titleError}</p>
+              )}
+            </div>
           </div>
 
           {/* Metadata Fields Grid */}
@@ -334,8 +448,9 @@ export const TaskInspectorDrawer: React.FC<TaskInspectorDrawerProps> = ({
             <textarea
               id="inspector-notes"
               rows={5}
-              value={task.notes}
-              onChange={(e) => onUpdateTask(task.id, { notes: e.target.value })}
+              value={notesDraft}
+              onChange={(e) => handleNotesChange(e.target.value)}
+              onBlur={flushNotes}
               placeholder="Record specifications, measurements, or context for this commitment..."
               className="w-full px-3.5 py-2.5 text-[14px] leading-[22px] bg-[#F8F6F0] border border-[#E5E1D8] focus:border-[1.5px] focus:border-[#C85A32] focus:bg-[#FAF8F5] rounded-sm text-[#181715] placeholder:text-[#9C968B]"
             />
@@ -349,14 +464,12 @@ export const TaskInspectorDrawer: React.FC<TaskInspectorDrawerProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => {
-              onDeleteTask(task.id);
-              onClose();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold text-[#BA1A1A] hover:bg-[#FFDAD6]/40 rounded-sm transition-colors cursor-pointer"
+            disabled={isDeleting}
+            onClick={() => void handleDelete()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold text-[#BA1A1A] hover:bg-[#FFDAD6]/40 disabled:opacity-60 rounded-sm transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Delete Entry</span>
+            <span>{isDeleting ? 'Deleting…' : 'Delete Entry'}</span>
           </button>
         </div>
       </aside>
